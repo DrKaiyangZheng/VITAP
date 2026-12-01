@@ -4,6 +4,8 @@ VITAP (Viral Taxonomic Assignment Pipeline), a high-accuracy pipeline for classi
 ## The workflow of VITAP
 ![logo](/images/workflow.png)
 The VITAP contains two main parts: the update part enables to generate the VITAP-specific database based on current viral taxonomic information from ICTV; the prediction part utilizes previously built database to perform taxonomic assignment. The VITAP utilized an algorithm to determine the best-fit taxonomic lineage, and provides result with various confidence level.
+## Undate to VITAP v.1.13
+VITAP v1.13 fixes an ICTV scoring issue in short contigs for which Pyrodigal predicts no ORFs. In v1.12, hits from six-frame translation could receive a score of zero, causing some contigs to fall back to UniRef90 and lose supported lower-rank assignments. To update existing results, rerun VITAP assignment with the same database and output directory. VITAP reuses the existing alignments and recalculates the affected scores.
 ## Undate to VITAP v.1.12
 We recognized that a major limitation of relying solely on the ICTV VMR for viral taxonomic assignments is the restricted diversity of protein collections, which negatively affects overall annotation rates and may introduce potential biases in the assignment of certain lineages. To address this issue, we incorporated the external protein database UniRef90 in this version to calibrate and supplement taxonomic assignments.
 
