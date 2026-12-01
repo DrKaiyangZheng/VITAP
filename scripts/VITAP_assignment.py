@@ -6,6 +6,7 @@ import glob
 import subprocess
 import time
 import math
+import tempfile
 import pyrodigal
 from pathlib import Path
 from Bio import SeqIO
@@ -133,20 +134,49 @@ def run_pyrodigal(fasta_in, faa_out, gff_out):
     with open(gff_out, "w") as f:
         f.write("\n".join(gff_lines) + "\n")
 
-def orf_count(gff_file: str) -> pl.DataFrame:
-    """
-    Safe ORF counter for GFF (plain parsing).
-    Returns: polars DataFrame with columns: id, ORF_number
-    """
+def seqkit_frame_genomes(protein_file):
+    suffixes = {f"frame={frame}" for frame in (-3, -2, -1, 1, 2, 3)}
+    genomes = set()
+    with open(protein_file) as proteins:
+        for line in proteins:
+            if line.startswith(">"):
+                seq_id = line[1:].split()[0]
+                genome, _, suffix = seq_id.rpartition("_")
+                if genome and suffix in suffixes:
+                    genomes.add(genome)
+    return genomes
+
+
+def orf_count(gff_file: str, frame_genomes=()) -> pl.DataFrame:
+    """Count GFF features and supply the ICTV denominator for frame-only genomes."""
     counter = Counter()
     with open(gff_file, "r") as f:
         for line in f:
-            if not line.strip():
+            if line.startswith("#") or not line.strip():
                 continue
             gid = line.split("\t", 1)[0]
             counter[gid] += 1
 
+    # upd calibrates ICTV thresholds with one GFF feature per six-frame fragment.
+    for genome in frame_genomes:
+        counter.setdefault(genome, 1)
+
     return pl.DataFrame({"id": list(counter.keys()), "ORF_number": list(counter.values())})
+
+
+def graph_needs_scoring(graph_file, rank, frame_genomes):
+    if not Path(graph_file).is_file():
+        return True
+    if not frame_genomes:
+        return False
+    # Older assignment runs wrote 0 for mapped frame hits with no GFF feature.
+    # A missing cutoff yields NaN under either counting rule.
+    weight_column = f"{rank}_weight"
+    with open(graph_file, newline="") as graph:
+        for row in csv.DictReader(graph, delimiter="\t"):
+            if row["Genome_ID"] in frame_genomes and float(row[weight_column]) == 0:
+                return True
+    return False
 
 
 def safe_float(x):
@@ -909,7 +939,8 @@ def assignment(args):
 
     # ---- ORF count ----
     print("[INFO] Statistic of the number of ORF per genome")
-    orf_df = orf_count(merge_gff)
+    frame_genomes = seqkit_frame_genomes(merge_faa)
+    orf_df = orf_count(merge_gff, frame_genomes)
 
     # ---- ICTV DIAMOND blastp ----
     print("===== Aligning to ICTV reference database based on BLAST-algorithm =====")
@@ -933,18 +964,15 @@ def assignment(args):
     for taxa in TAXON_CATEGORIES:
         genome_cutoff_file = os.path.join(db_dir, f"{taxa}_genome.threshold")
         taxa_annot_file = os.path.join(result_dir, f"{taxa}_bipartite.graph")
-        if not Path(taxa_annot_file).is_file():
+        if graph_needs_scoring(taxa_annot_file, taxa, frame_genomes):
             print(f"[INFO] Generating {taxa} graph for target genomes")
-            taxonomy_assigning(
-                target_blast_fp,
-                vmr_csv,
-                genome_cutoff_file,
-                taxa,
-                length_file,
-                orf_df,
-                taxa_annot_file,
-                taxa_annot_file
-            )
+            with tempfile.TemporaryDirectory(dir=result_dir) as staging:
+                staged_graph = os.path.join(staging, os.path.basename(taxa_annot_file))
+                taxonomy_assigning(
+                    target_blast_fp, vmr_csv, genome_cutoff_file, taxa,
+                    length_file, orf_df, staged_graph, staged_graph
+                )
+                os.replace(staged_graph, taxa_annot_file)
         else:
             print(f"[INFO] Using existing file: {taxa_annot_file} for {taxa} graph")
 
